@@ -1,13 +1,7 @@
-# Level 2 vertical-stage training playbook
+# Archive of the Level 2 specialist workflow
 
-This is the working plan for extending the released Level-1 policy into Level 2.
-It condenses the Level-1 experiment history into the smallest workflow that
-actually worked, while accounting for Level 2 scrolling vertically from bottom
-to top.
-
-Use [`RESUME.md`](../RESUME.md) for the full experiment chronology and
-[`go-explore-l3-progress.md`](go-explore-l3-progress.md) for historical failure
-analysis. This document is the operational reference for new Level-2 work.
+This playbook predates the [shared agent](multilevel.md). The
+[specialist log](specialist_history.md) records the original experiments.
 
 ## Guiding rule
 

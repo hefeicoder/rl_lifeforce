@@ -14,12 +14,13 @@ import os
 import re
 from collections import deque
 
+import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import CheckpointCallback, BaseCallback
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor, VecNormalize
 
 from . import config as C
-from .env import make_thunk
+from .env import make_thunk, parse_starts
 
 VECNORM_NAME = "vecnormalize.pkl"   # canonical name (final save)
 
@@ -79,6 +80,7 @@ class LifeForceStatsCallback(BaseCallback):
         self._curr_steps = deque(maxlen=window)
         self._curr_max_x = deque(maxlen=window)
         self._curr_best_steps = 0
+        self._levels = {}
         self._curr_best_max_x = 0
 
     def _on_step(self) -> bool:
@@ -90,9 +92,15 @@ class LifeForceStatsCallback(BaseCallback):
                 self._episodes += 1
                 self._comp.append(rc)
                 sc = int(info.get("score", 0))   # absolute score — the save state preserves it,
+                st = int(info.get("ep_steps", 0))
+                label = info.get("start_state")
+                if label and label != "level_start" and not info.get("curriculum_start"):
+                    recent = self._levels.setdefault(label, deque(maxlen=self._comp.maxlen))
+                    recent.append((st, bool(info.get("stage_cleared"))))
+                    self.logger.record(f"levels/{label}/steps", np.mean([x[0] for x in recent]))
+                    self.logger.record(f"levels/{label}/clear_rate", np.mean([x[1] for x in recent]))
                 self._recent.append(sc)          # so "best ever" rising past the wall (~2620)
                 self._best_score = max(self._best_score, sc)  # = a breakthrough, regardless of start
-                st = int(info.get("ep_steps", 0))             # survival time = distance (auto-scroller)
                 self._recent_steps.append(st)
                 self._best_steps = max(self._best_steps, st)
                 mx = int(info.get("max_x", 0))                # true furthest screen-x this episode
@@ -146,12 +154,14 @@ def build_vec_env(n_envs, load_norm=None, initial_state=None,
                   curriculum_glob=None, curriculum_mix=None,
                   frame_skip=None, reward_score_scale=None, reward_alive=None,
                   reward_death=None, reward_xpos=None, x_front_frac=None,
-                  reward_xmax=None, reward_move_cost=None, reward_churn=None):
+                  reward_xmax=None, reward_move_cost=None, reward_churn=None,
+                  level_starts=None):
     # Order: SubprocVecEnv -> VecMonitor (logs RAW episode returns) -> VecNormalize
     # (normalizes only what the algorithm trains on; raw reward_components in info
     # are untouched, so TensorBoard reward/* stays interpretable).
     base = VecMonitor(SubprocVecEnv([
-        make_thunk(seed=i, initial_state=initial_state,
+        make_thunk(seed=i, initial_state=initial_state, level_starts=level_starts,
+                   curriculum=not level_starts,
                    curriculum_glob=curriculum_glob,
                    curriculum_mix=curriculum_mix, frame_skip=frame_skip,
                    reward_score_scale=reward_score_scale,
@@ -205,6 +215,9 @@ def main():
     p.add_argument("--initial-state", default=None, dest="initial_state",
                    help="gzipped emulator state used as the real reset target "
                         "(e.g. states/l2_start.state); distinct from curriculum")
+    p.add_argument("--level-starts", nargs="+", metavar="LABEL=STATE",
+                   help="balanced episodes, e.g. L1=RESET L2=states/l2_start.state. "
+                        "Disables curriculum and defaults to zero horizontal shaping.")
     p.add_argument("--device", default="auto",
                    help="torch device: 'auto' (=mps on Apple Silicon, ~2.5x faster) / 'cpu' / 'mps'")
     p.add_argument("--save-freq", type=int, default=C.CHECKPOINT_EVERY,
@@ -249,6 +262,19 @@ def main():
                    help="discount factor (default config.GAMMA); raise (e.g. 0.997) to "
                         "propagate delayed payoffs further back (e.g. a fork's reward)")
     args = p.parse_args()
+    starts = None
+    if args.level_starts:
+        if args.initial_state or args.curriculum_glob or args.curriculum_mix:
+            p.error("--level-starts replaces --initial-state and the save-state curriculum")
+        try:
+            starts = parse_starts(args.level_starts)
+        except ValueError as exc:
+            p.error(str(exc))
+        if args.reward_xpos is None:
+            args.reward_xpos = 0.0
+        if args.reward_xmax is None:
+            args.reward_xmax = 0.0
+        print("Balanced level starts:", starts)
 
     if args.smoke:
         args.timesteps, args.n_envs = 4096, 2
@@ -264,7 +290,7 @@ def main():
     # On resume, load that checkpoint's normalization stats from beside it.
     load_norm = vecnorm_for(args.resume) if args.resume else None
     venv = build_vec_env(args.n_envs, load_norm=load_norm,
-                         initial_state=args.initial_state,
+                         initial_state=args.initial_state, level_starts=starts,
                          curriculum_glob=args.curriculum_glob,
                          curriculum_mix=args.curriculum_mix,
                          frame_skip=args.frame_skip,
@@ -276,7 +302,7 @@ def main():
                          reward_xmax=args.reward_xmax,
                          reward_move_cost=args.reward_move_cost,
                          reward_churn=args.reward_churn)
-    if args.curriculum_glob or args.curriculum_mix is not None:
+    if not starts and (args.curriculum_glob or args.curriculum_mix is not None):
         import glob as _glob
         pat = args.curriculum_glob or os.path.join(C.CURRICULUM_DIR, "*.state")
         mix = C.CURRICULUM_MIX if args.curriculum_mix is None else args.curriculum_mix

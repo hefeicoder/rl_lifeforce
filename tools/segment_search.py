@@ -17,7 +17,7 @@ Usage:
     --initial-state states/l2_start.state --state RESET --warmup 300 \
     --name l2_next --beam 8 --record-continuation
 
-Outputs (only if a verified candidate beats the greedy baseline by --min-gain):
+Outputs after two matching replays of a candidate meeting the selected goal:
   demos/<name>.npz      -- BC demo: warmup+script, plus continuation when requested
   states/<name>.state   -- emulator state at segment end (clean-handoff frontier)
 """
@@ -163,6 +163,7 @@ def rollout(env, start, model, plan, warmup, cont_cap, record=False,
     # banked capsules (e.g. A-mashing buys Speed), which would erase the ranking
     # signal for plans that farm correctly.
     ram = env.unwrapped.get_ram()
+    handoff_y = int(ram[C.ADDR_Y_POS])
     loadout = {"powerbar": int(ram[C.ADDR_POWERBAR]), "missile": int(ram[C.ADDR_MISSILE]),
                "options": int(ram[C.ADDR_OPTIONS]), "shield": int(ram[C.ADDR_SHIELD]),
                "speed": int(ram[C.ADDR_SPEED])}
@@ -193,6 +194,7 @@ def rollout(env, start, model, plan, warmup, cont_cap, record=False,
             "terminated": terminated, "truncated": truncated,
             "life_lost": bool(info.get("life_lost")),
             "survived_segments": survived_segments, "handoff": seg_end_state,
+            "handoff_y": handoff_y,
             "obs": d_obs, "acts": d_acts, "plan": plan,
             "loadout": loadout, "pu": pu}
 
@@ -236,9 +238,9 @@ def beam_search(env, start, model, args, base, warmup_actions=None):
     pu_mode = args.rank_powerups
 
     def key(r, cont):
-        # Position is intentionally not a ranking signal: x/y are tactical screen
-        # coordinates, not world progress, and Level 2 scrolls vertically.
-        # pu-mode: loadout first, then survival. Normal: total survival first.
+        # Screen y is an optional boss tactic. Default ranking uses survival.
+        if args.rank_handoff_y:
+            return (r["cleared"], r["handoff_y"], r["steps"])
         if pu_mode:
             return (r["cleared"], r["pu"], r["steps"])
         return (r["cleared"], r["steps"])
@@ -285,15 +287,20 @@ def beam_search(env, start, model, args, base, warmup_actions=None):
             el = time.perf_counter() - t0
             tr = top[3]
             pu_str = f" pu={tr['pu']} {tr['loadout']}" if pu_mode else ""
+            y_str = f" handoff_y={tr['handoff_y']}" if args.rank_handoff_y else ""
             print(f"  round {rnd+1}/{args.rounds}: {len(scored)} survivors, best total "
-                  f"{tr['steps']} steps (+{tr['steps']-base['steps']}) max_x={tr['max_x']} "
-                  f"cont={top[4]}{pu_str}  [{fmt_plan(top[2])}]  ({el:.0f}s)")
+                  f"{tr['steps']} steps ({tr['steps']-base['steps']:+d}) max_x={tr['max_x']} "
+                  f"cont={top[4]}{pu_str}{y_str}  [{fmt_plan(top[2])}]  ({el:.0f}s)")
             # accept early once the handoff itself is healthy: script survived AND the
             # greedy continuation lives long past the danger window (pu-mode: also
             # require an actual loadout gain — that's the point of the search)
             gained = ((tr["pu"] > base["pu"]) if pu_mode
                       else (tr["steps"] - base["steps"] >= args.min_gain))
-            if top[4] >= args.accept_cont and gained:
+            if args.require_clear and tr["cleared"]:
+                print("  stage clear found: accepting")
+                best = top
+                break
+            if not args.require_clear and top[4] >= args.accept_cont and gained:
                 print(f"  continuation {top[4]} >= {args.accept_cont}: accepting")
                 best = top
                 break
@@ -313,7 +320,10 @@ def beam_search(env, start, model, args, base, warmup_actions=None):
     if best is None:
         return None
     br = best[3]
-    if pu_mode:
+    if args.require_clear:
+        if not br["cleared"]:
+            return None
+    elif pu_mode:
         # accept on loadout gain with survival not collapsing vs baseline
         if br["pu"] <= base["pu"] or br["steps"] < base["steps"] - args.pu_step_slack:
             return None
@@ -326,7 +336,7 @@ def beam_search(env, start, model, args, base, warmup_actions=None):
     v2 = rollout(env, start, model, plan, args.warmup, args.continuation, record=True,
                  record_continuation=args.record_continuation,
                  warmup_actions=warmup_actions)
-    verify_keys = ("steps", "max_x", "min_y", "max_y", "pu")
+    verify_keys = ("cleared", "steps", "max_x", "min_y", "max_y", "handoff_y", "pu")
     ok = {tuple(v[k] for k in verify_keys) for v in (v1, v2)} == {
         tuple(br[k] for k in verify_keys)
     }
@@ -394,6 +404,12 @@ def main():
     p.add_argument("--record-continuation", action="store_true", dest="record_continuation",
                    help="include the greedy continuation in the saved demo (canonical "
                         "golden-run BC; normally only warmup+script are recorded)")
+    p.add_argument("--require-clear", action="store_true", dest="require_clear",
+                   help="boss search: do not accept survival-only gains; continue the beam "
+                        "until a verified stage clear is found")
+    p.add_argument("--rank-handoff-y", action="store_true", dest="rank_handoff_y",
+                   help="beam ranks surviving scripts by larger screen-y at handoff before "
+                        "survival; use only when video proves below-boss attack position matters")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     if args.workers < 1:
@@ -460,7 +476,10 @@ def main():
               f"rounds<={args.rounds} script-cap={args.script_cap} accept-cont={args.accept_cont}")
         accepted = beam_search(env, start, model, args, base, warmup_actions)
         if accepted is None:
-            print(f"\nNo verified beam plan beat baseline by {args.min_gain}+ steps.")
+            target = "cleared the stage" if args.require_clear else (
+                f"beat baseline by {args.min_gain}+ steps"
+            )
+            print(f"\nNo verified beam plan {target}.")
             print("Signal: the corridor may need finer moves (--durations 2 4 8), a different "
                   "start state, or closed-loop control -> human demo fallback.")
         else:
@@ -488,7 +507,7 @@ def main():
         key = (r["cleared"], r["steps"])
         if key > best_key:
             best_key = key
-            print(f"  [{i+1}/{len(space)}] NEW BEST {r['steps']} steps (+{r['steps']-base['steps']}) "
+            print(f"  [{i+1}/{len(space)}] NEW BEST {r['steps']} steps ({r['steps']-base['steps']:+d}) "
                   f"max_x={r['max_x']} handoff={'yes' if r['survived_segments'] else 'DIED IN SEGMENTS'}  "
                   f"{fmt_plan(plan)}")
         if (i + 1) % 500 == 0:
@@ -505,14 +524,16 @@ def main():
     # --- verify winners: 2 independent fresh reloads must reproduce exactly ---
     accepted = None
     for r in results[:args.top]:
-        if r["steps"] - base["steps"] < args.min_gain or not r["survived_segments"]:
+        accepted_result = (r["cleared"] if args.require_clear
+                           else r["steps"] - base["steps"] >= args.min_gain)
+        if not accepted_result or not r["survived_segments"]:
             continue
         v1 = rollout(env, start, model, list(r["plan"]), args.warmup, args.continuation,
                      warmup_actions=warmup_actions)
         v2 = rollout(env, start, model, list(r["plan"]), args.warmup, args.continuation,
                      record=True, record_continuation=args.record_continuation,
                      warmup_actions=warmup_actions)
-        verify_keys = ("steps", "max_x", "min_y", "max_y")
+        verify_keys = ("cleared", "steps", "max_x", "min_y", "max_y")
         ok = {tuple(v[k] for k in verify_keys) for v in (v1, v2)} == {
             tuple(r[k] for k in verify_keys)
         }
@@ -524,7 +545,10 @@ def main():
             break
 
     if accepted is None:
-        print(f"\nNo verified plan beat baseline by {args.min_gain}+ steps with a clean handoff.")
+        target = "cleared the stage" if args.require_clear else (
+            f"beat baseline by {args.min_gain}+ steps with a clean handoff"
+        )
+        print(f"\nNo verified plan {target}.")
         print("Signal: if top plans die IN segments near the pinch, the maneuver likely needs "
               "closed-loop control -> record a human demo instead (same BC pipeline).")
         env.close()
@@ -545,7 +569,7 @@ def _save_outputs(accepted, base, args):
         save_state(st, accepted["handoff"])
     print(f"\nACCEPTED: {fmt_plan(accepted['plan'])}")
     print(f"  loadout: pu={accepted['pu']} {accepted['loadout']}")
-    print(f"  {accepted['steps']} steps (+{accepted['steps']-base['steps']} vs baseline) "
+    print(f"  {accepted['steps']} steps ({accepted['steps']-base['steps']:+d} vs baseline) "
           f"max_x={accepted['max_x']} cleared={accepted['cleared']}")
     demo_scope = "full golden trajectory" if args.record_continuation else "warmup+segments"
     print(f"  demo ({len(accepted['acts'])} steps: {demo_scope}) -> {demo}")
