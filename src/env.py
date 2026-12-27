@@ -15,6 +15,7 @@ shimmy/compat shims are needed.
 import glob
 import gzip
 import os
+import re
 
 import numpy as np
 import gymnasium as gym
@@ -27,6 +28,47 @@ from gymnasium.wrappers import (
 import stable_retro as retro
 
 from . import config as C
+
+
+def parse_starts(specs):
+    """Parse explicit LABEL=RESET or LABEL=path.state starts. Never scan states/."""
+    starts = {}
+    for spec in specs:
+        name, sep, path = spec.partition("=")
+        if not sep or not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name in starts:
+            raise ValueError(f"Expected a unique label and path, got {spec!r}")
+        if path != "RESET" and not os.path.isfile(path):
+            raise ValueError(f"Missing level start for {name}: {path!r}")
+        starts[name] = None if path == "RESET" else path
+    if not starts:
+        raise ValueError("At least one level is required")
+    return starts
+
+
+class LevelStart(gym.Wrapper):
+    """Shuffle an explicit set of level starts once per cycle of episodes."""
+
+    def __init__(self, env, starts, seed):
+        super().__init__(env)
+        self._states = {}
+        self._rng = np.random.default_rng(seed)
+        self._remaining = []
+        for label, path in starts.items():
+            if path is None:
+                self._states[label] = env.unwrapped.initial_state
+            else:
+                with gzip.open(path, "rb") as fh:
+                    self._states[label] = fh.read()
+
+    def reset(self, **kwargs):
+        if not self._remaining:
+            self._remaining = list(self._states)
+            self._rng.shuffle(self._remaining)
+        label = self._remaining.pop()
+        self.unwrapped.initial_state = self._states[label]
+        self.unwrapped._curriculum_label = label
+        obs, info = self.env.reset(**kwargs)
+        return obs, dict(info, start_state=label)
 
 
 def _x_frac(x):
@@ -203,6 +245,23 @@ class LifeForceWrapper(gym.Wrapper):
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
+        return self._begin_episode(obs, info)
+
+    def restore_branch(self, state, steps):
+        """Resume emulator timing exactly for short diagnostic branches.
+
+        A normal RetroEnv.reset() adds one neutral frame. Restore *after*
+        that reset and refresh RAM. The caller rebuilds the frame stack by
+        replaying the last FRAME_STACK actions before querying the policy.
+        """
+        u = self.unwrapped
+        u.em.set_state(state)
+        u.data.reset()
+        u.data.update_ram()
+        self._begin_episode(None, {})
+        self._steps = steps
+
+    def _begin_episode(self, obs, info):
         ram = self._ram()
         self._start_lives = int(ram[C.ADDR_LIVES])
         self._prev_lives = self._start_lives   # death = any DECREASE (a 1UP can raise
@@ -424,13 +483,15 @@ def make_env(render_mode=None, preprocess=True, record_av=False, curriculum=Fals
              curriculum_glob=None, curriculum_mix=None, frame_skip=None,
              reward_score_scale=None, reward_alive=None, reward_death=None,
              reward_xpos=None, x_front_frac=None, reward_xmax=None,
-             reward_move_cost=None, reward_churn=None):
+             reward_move_cost=None, reward_churn=None, level_starts=None):
     """Build one fully-wrapped Life Force env (a thunk-friendly constructor).
 
     record_av=True inserts a FrameAudioRecorder inside the frame-skip so play.py
     can write a video with sound. initial_state is a gzipped emulator state used
     as the environment's REAL reset target (e.g. the canonical Level-2 start),
-    distinct from curriculum sampling. curriculum=True lets episodes start from
+    distinct from curriculum sampling. level_starts selects balanced episodes
+    from an explicit label-to-path mapping (None means the integration reset).
+    curriculum=True lets episodes start from
     saved states (for drilling hard sections); seed varies the per-env start-state
     sampling. curriculum_glob overrides which states are sampled (default: all of
     CURRICULUM_DIR/*.state) — e.g. "states/l3_wall.state" to drill ONE section.
@@ -439,7 +500,11 @@ def make_env(render_mode=None, preprocess=True, record_av=False, curriculum=Fals
     leaving the default training setup unchanged. reward_* overrides are optional
     experiment knobs; omitted values use config.py exactly.
     """
+    if level_starts is not None and (not level_starts or initial_state or curriculum):
+        raise ValueError("Use explicit level_starts alone, without initial_state or curriculum")
     env = retro.make(C.GAME, state=C.STATE, render_mode=render_mode)
+    if level_starts:
+        env = LevelStart(env, level_starts, seed)
     if initial_state:
         with gzip.open(initial_state, "rb") as fh:
             env.unwrapped.initial_state = fh.read()
@@ -471,11 +536,11 @@ def make_env(render_mode=None, preprocess=True, record_av=False, curriculum=Fals
     return env
 
 
-def make_thunk(seed=0, render_mode=None, curriculum=True, initial_state=None,
+def make_thunk(seed=0, render_mode=None, curriculum=None, initial_state=None,
                curriculum_glob=None, curriculum_mix=None, frame_skip=None,
                reward_score_scale=None, reward_alive=None, reward_death=None,
                reward_xpos=None, x_front_frac=None, reward_xmax=None,
-               reward_move_cost=None, reward_churn=None):
+               reward_move_cost=None, reward_churn=None, level_starts=None):
     """Return a callable that builds a seeded env (for SB3 vec env constructors).
     Training envs use curriculum=True so they can start from saved hard-section
     states; seed varies both env seeding and curriculum sampling per env.
@@ -484,9 +549,12 @@ def make_thunk(seed=0, render_mode=None, curriculum=True, initial_state=None,
     overrides C.FRAME_SKIP for that env only. reward_* overrides are passed into
     the worker env explicitly so SubprocVecEnv workers do not depend on
     parent-process config mutation."""
+    if curriculum is None:
+        curriculum = level_starts is None
+
     def _init():
         env = make_env(render_mode=render_mode, curriculum=curriculum, seed=seed,
-                       initial_state=initial_state,
+                       initial_state=initial_state, level_starts=level_starts,
                        curriculum_glob=curriculum_glob, curriculum_mix=curriculum_mix,
                        frame_skip=frame_skip,
                        reward_score_scale=reward_score_scale,
@@ -497,6 +565,7 @@ def make_thunk(seed=0, render_mode=None, curriculum=True, initial_state=None,
                        reward_xmax=reward_xmax,
                        reward_move_cost=reward_move_cost,
                        reward_churn=reward_churn)
-        env.reset(seed=seed)
+        if not level_starts:  # Do not consume the first episode in the cycle.
+            env.reset(seed=seed)
         return env
     return _init

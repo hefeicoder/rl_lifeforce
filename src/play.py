@@ -28,7 +28,9 @@ import numpy as np
 from stable_baselines3 import PPO
 
 from . import config as C
+from .control import Controller
 from .env import make_env, find_recorder
+from .stages import active_lives, live_reset, settle
 
 WINDOW = "Life Force - agent"
 
@@ -63,8 +65,9 @@ def main():
     p.add_argument("--model", required=True, help="path to a trained .zip")
     p.add_argument("--episodes", type=int, default=3)
     p.add_argument("--deterministic", action="store_true")
-    p.add_argument("--render", choices=["video", "human"], default="human",
-                   help="'human' = live window (default); 'video' = record an mp4")
+    p.add_argument("--render", choices=["video", "human", "none"], default="human",
+                   help="'human' = live window, 'video' = record an mp4, 'none' = headless")
+    p.add_argument("--stages", type=int, default=1, help="continue through this many stages")
     p.add_argument("--audio", action=argparse.BooleanOptionalAction, default=True,
                    help="game sound (default on; --no-audio to disable)")
     p.add_argument("--fps", type=int, default=30, help="pacing for live --render human")
@@ -78,9 +81,11 @@ def main():
                    help=f"override env frame-skip for playback (default config={C.FRAME_SKIP})")
     p.add_argument("--out", default=os.path.join(C.VIDEO_DIR, "play.mp4"))
     args = p.parse_args()
+    if args.stages < 1:
+        p.error("--stages must be positive")
 
     live = args.render == "human"
-    record_av = args.audio          # capture every frame's video+audio when sound is wanted
+    record_av = args.audio and args.render != "none"
     env = make_env(render_mode="rgb_array", record_av=record_av,
                    initial_state=args.initial_state, frame_skip=args.frame_skip)
     model = PPO.load(args.model)
@@ -108,7 +113,7 @@ def main():
         recorder.store = False                 # stream live; don't buffer in memory
 
     # which path renders inside the loop (the recorder hook handles live+audio)
-    loop_renders = (live and not args.audio) or (not live and not record_av)
+    loop_renders = args.render != "none" and not record_av
 
     frames, cleared_count = [], 0
     for ep in range(args.episodes):
@@ -118,10 +123,14 @@ def main():
                          int(info.get("speed", 0)))
         done = False
         ep_reward, steps = 0.0, 0
+        stage, lives, stage_start = 1, None, 0
+        controller = Controller(model, args.deterministic)
         move_counts = np.zeros(len(C.MOVES), dtype=np.int64)
         prev_move, move_changes = None, 0
         while not done:
-            action, _ = model.predict(obs, deterministic=args.deterministic)
+            action = controller.predict(obs, info)
+            if args.stages > 1:
+                lives = active_lives(env, lives)
             move = int(np.asarray(action).ravel()[0])
             move_counts[move] += 1
             if prev_move is not None and move != prev_move:
@@ -140,8 +149,17 @@ def main():
                     frames.append(frame)
             ep_reward += reward
             steps += 1
+            if (stage < args.stages and info.get("stage_cleared") and not trunc
+                    and not info.get("life_lost") and not done and not quit_flag["q"]):
+                print(f"stage {stage} cleared in {steps-stage_start} steps, score={info['score']}")
+                settle(env, lives)
+                obs, info = live_reset(env)
+                stage, lives, stage_start = stage + 1, None, steps
+                controller = Controller(model, args.deterministic)
+                continue
             done = done or term or trunc or quit_flag["q"]
-        cleared = info.get("stage_cleared", False)
+        cleared = (stage == args.stages and info.get("stage_cleared", False)
+                   and not info.get("life_lost") and not trunc)
         cleared_count += int(cleared)
         mean_x = info.get("mean_x")
         mean_y = info.get("mean_y")
@@ -171,7 +189,7 @@ def main():
         audio_stream.close()
     if live:
         cv2.destroyAllWindows()
-    else:
+    elif args.render == "video":
         os.makedirs(C.VIDEO_DIR, exist_ok=True)
         if record_av:
             rate = env.unwrapped.em.get_audio_rate()
