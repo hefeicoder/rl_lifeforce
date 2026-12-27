@@ -30,10 +30,11 @@ def record(env, root):
         actions = decode(routes[f"L{i}"])
         if len(actions) != steps:
             raise ValueError(f"L{i} expected {steps} actions")
-        frames = []
+        frames, objects = [], []
         lives = None
         for t, action in enumerate(actions, 1):
             frames.append(obs)
+            objects.append(info["objects"])
             lives = active_lives(env, lives)
             obs, _, term, trunc, info = env.step(action)
             if term or trunc:
@@ -47,7 +48,7 @@ def record(env, root):
         if info["stage_vertical"] != vertical or info["score"] != score:
             raise RuntimeError(f"Unexpected L{i+1} start: {info}")
         with (root / f"l{i}.npz").open("xb") as f:
-            np.savez_compressed(f, obs=frames, actions=actions)
+            np.savez_compressed(f, obs=frames, actions=actions, objects=objects)
         directory = root / "heldout" if i == len(EXPECTED) else root
         directory.mkdir(exist_ok=True)
         with gzip.open(directory / f"l{i+1}_start.state", "xb") as f:

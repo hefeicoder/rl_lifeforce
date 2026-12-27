@@ -24,7 +24,7 @@ def main():
     rules = fit_feedback(normal, corrections)
     if not rules:
         raise SystemExit("No reliable feedback rules found")
-    model = PPO.load(args.model, device="cpu")
+    model = PPO.load(args.model, device="cpu", custom_objects={"object_memory": None})
     model.motion_feedback = rules
     model.save(args.out)
     print(f"{len(corrections)} training cases, learned {rules}")

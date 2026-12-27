@@ -334,7 +334,9 @@ def main():
     gamma = args.gamma or C.GAMMA
     if args.resume:
         print(f"Resuming from {args.resume}")
-        model = PPO.load(args.resume, env=venv, tensorboard_log=C.TB_LOG_DIR, device=device)
+        # The GRU is fitted separately to a frozen actor and would become stale.
+        model = PPO.load(args.resume, env=venv, tensorboard_log=C.TB_LOG_DIR, device=device,
+                         custom_objects={"object_memory": None})
         model.ent_coef = ent_coef          # allow raising exploration on resume
         model.batch_size, model.n_epochs = batch_size, n_epochs  # safe to change on resume
         model.gamma = gamma                # used in GAE during rollout; takes effect on resume

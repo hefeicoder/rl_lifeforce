@@ -42,7 +42,7 @@ def main():
     acts = np.concatenate([np.load(x)["actions"] for x in paths])               # (N, n_heads)
     print(f"loaded {len(obs)} demo steps from {len(paths)} file(s): {paths}")
 
-    model = PPO.load(args.model, device=args.device)
+    model = PPO.load(args.model, device=args.device, custom_objects={"object_memory": None})
     policy = model.policy
     policy.set_training_mode(True)
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)

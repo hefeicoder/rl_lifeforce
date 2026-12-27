@@ -1,7 +1,10 @@
 """Optional motion feedback shared by all levels. Never reads the stage or clock."""
 from collections import Counter, defaultdict
+from copy import copy
 
 import numpy as np
+
+from .memory import MemoryController, MemoryHead
 
 
 def motion_key(requested, dx, dy):
@@ -26,19 +29,36 @@ def fit_feedback(normal, corrections, min_count=5, agreement=0.8):
 
 
 class Controller:
-    """Apply learned one-step corrections using the last command and ship displacement."""
+    """Run a visual policy alone, with motion rules, or with a short object history."""
 
     def __init__(self, model, deterministic=True):
         self.model = model
         self.deterministic = deterministic
         self.rules = getattr(model, "motion_feedback", {})
+        head = getattr(model, "object_memory", None)
+        self.memory = MemoryController(model.policy, head) if isinstance(head, MemoryHead) else None
         self.previous = None
         self.action = np.array([0, 0])
         self.corrections = 0
 
+    def fork(self):
+        """Branch a trial without copying the policy or mutating the clean history."""
+        other = copy(self)
+        other.action = self.action.copy()
+        if self.memory is not None:
+            other.memory = copy(self.memory)
+            # Rows and snapshots are immutable once observed.
+            other.memory.window = self.memory.window.copy()
+        return other
+
     def predict(self, obs, info):
         # The game keeps reading the last command through blank fly-out screens.
         if not obs.any():
+            return self.action
+        if self.memory is not None:
+            move, base = self.memory.predict(obs, info["objects"], self.action[0], self.deterministic)
+            self.corrections += int(move != base)
+            self.action = np.array([move, 0])
             return self.action
         pos = info["x_pos"], info["y_pos"]
         correction = None

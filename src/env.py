@@ -30,6 +30,12 @@ import stable_retro as retro
 from . import config as C
 
 
+def object_snapshot(ram):
+    """Copy [x, y, sprite] for the ship and potential objects before the next step."""
+    return np.stack([ram[a:a + C.OBJECT_SLOTS]
+                     for a in (C.ADDR_X_POS, C.ADDR_Y_POS, C.ADDR_SPRITE)], axis=1)
+
+
 def parse_starts(specs):
     """Parse explicit LABEL=RESET or LABEL=path.state starts. Never scan states/."""
     starts = {}
@@ -414,6 +420,7 @@ class LifeForceWrapper(gym.Wrapper):
         info = dict(info)
         info["x_pos"] = int(ram[C.ADDR_X_POS])
         info["y_pos"] = int(ram[C.ADDR_Y_POS])
+        info["objects"] = object_snapshot(ram)
         info["stage_num"] = int(ram[C.ADDR_STAGE_NUM])
         info["stage_vertical"] = int(ram[C.ADDR_STAGE_VERTICAL])
         # stable-retro exposes score after step(), but not in reset() metadata.

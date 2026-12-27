@@ -53,10 +53,13 @@ class Branches:
         self.snapshots = {}
         self.reference = {}
         self.locations = []
+        self.objects = []
+        self.histories = {}
         current, info = env.reset(seed=0)
         times = set(times)
         for t, action in enumerate(self.actions):
             self.locations.append(xy(info))
+            self.objects.append(info["objects"])
             if t + STACK in times:
                 self.snapshots[t + STACK] = env.unwrapped.em.get_state()
             if t in times:
@@ -96,7 +99,7 @@ class Branches:
             if offset <= LABEL_STEPS and not np.array_equal(obs, self.obs[i]):
                 if not np.array_equal(xy(info), self.locations[i]):
                     move = aim(self.locations[i + 1] - xy(info))
-                samples.append((obs, [move, 0], t, forced, displacement))
+                samples.append((obs, [move, 0], t, forced, displacement, info["objects"], offset))
             # After the labels, skip image processing for the survival check.
             env = self.env if offset < LABEL_STEPS else self.game
             obs, _, term, trunc, info = env.step([move, 0])
@@ -109,9 +112,18 @@ class Branches:
     def evaluate(self, t, forced, model):
         before, prior_info = self.resume(t)
         if model is not None:
+            # A cold start even one window back can change the prior commands.
+            # Advance once from reset, then fork the history for each intervention.
+            if model not in self.histories or self.histories[model][0] > t:
+                self.histories[model] = (0, Controller(model))
+            start, clean = self.histories[model]
+            if clean.memory is not None:
+                for i in range(start, t):
+                    clean.predict(self.obs[i], {"objects": self.objects[i]})
+                self.histories[model] = (t, clean)
+            controller = clean.fork()
             # Issue a command as usual. The environment alone overrides it.
             # Controllers never see the forced move or the reference actions.
-            controller = Controller(model)
             controller.predict(before, prior_info)
         obs, _, term, trunc, info = self.env.step([forced, 0])
         changed = not np.array_equal(xy(info), self.locations[t + 1])
@@ -190,7 +202,7 @@ def main():
                     break
         if not data:
             raise SystemExit("No verified corrections")
-        obs, actions, prefixes, forced, displacements = zip(*data)
+        obs, actions, prefixes, forced, displacements, objects, offsets = zip(*data)
         _, first = np.unique(prefixes, return_index=True)
         # For each verified branch, keep the motion actually observed in RAM
         # after the deviation, plus the first demonstrated correction.
@@ -199,6 +211,7 @@ def main():
         normal = np.column_stack((branches.actions[:-1, 0], np.diff(branches.locations, axis=0)))
         with args.out.open("xb") as f:
             np.savez_compressed(f, obs=obs, actions=actions, prefixes=prefixes, forced=forced,
+                                objects=objects, offsets=offsets,
                                 test=test, seed=args.seed, normal=normal, corrections=corrections)
         print(f"{len(set(prefixes))}/{len(train)} verified recoveries, {len(data)} labels")
     finally:

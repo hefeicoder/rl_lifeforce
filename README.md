@@ -12,6 +12,30 @@ one visual policy on successful routes and 499 recoveries. Motion feedback
 raised survival after a forced move from 25/60 to 32/60 on fresh tests.
 See [results and reproduction steps](docs/multilevel.md).
 
+## Object perception and short-term memory
+
+The experimental controller adjusts the visual policy's movement scores
+using nearby objects and the last 16 decisions (about one second).
+
+```mermaid
+flowchart TD
+    F["Four grayscale frames"] --> CNN["Frozen visual policy"]
+    CNN --> V["Movement scores"]
+    R["Emulator object slots"] --> O["Six nearest objects<br/>Position, distance and motion"]
+    P["Ship motion and previous command"] --> H["Last 16 decisions"]
+    O --> H
+    V --> H
+    H --> G["GRU · 128 units"]
+    G --> D["Score adjustments"]
+    V --> A["Combine scores and choose movement"]
+    D --> A
+    A -->|Next decision| P
+```
+
+The GRU cleared Levels 1–3 and survived 30/60 recovery trials. The shared
+agent with motion rules remains the default at 32/60. See the
+[comparison and training commands](docs/memory.md).
+
 ## Quickstart
 
 Use Python 3.12 and your own NES ROM. The repository contains controller
