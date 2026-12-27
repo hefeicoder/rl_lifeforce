@@ -6,11 +6,10 @@ The public release covers Level 1. The local joint checkpoint lives at
 
 ## Next experiment
 
-Improve Level 2 recovery. The agent survived 4 of 20 fresh deviations there,
-compared with 17/20 on Level 1 and 11/20 on Level 3. Try longer recovery
-windows and several approaches to the boss. Check all three clears after
-training, then test deviations at new times. Keep Level 4 out of training
-while measuring transfer.
+The [object-aware GRU](docs/memory.md) matched all three clears. It improved
+Level 2 recovery from 4/20 to 6/20 but fell from 11/20 to 7/20 on Level 3.
+Keep the motion rules as the default. Investigate those four Level 3 losses
+and test changes at new intervention times. Keep Level 4 out of training.
 
 ## Earlier work
 

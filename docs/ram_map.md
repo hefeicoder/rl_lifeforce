@@ -1,9 +1,9 @@
 # Life Force (NES) — RAM map for RL
 
 What the agent can read from the game's 2 KB RAM. The bundled stable-retro
-integration only maps `score` + `lives`; everything else here we found via
+integration only maps `score` + `lives`. We checked player and power-up values with
 [`tools/ram_hunt.py`](../tools/ram_hunt.py) (constant-byte and monotonic-byte
-scans) and cross-checked against the public
+scans) and the public
 [Data Crystal RAM map](https://datacrystal.tcrf.net/wiki/Life_Force_(NES)/RAM_map).
 
 ## Confirmed (used / usable now)
@@ -19,6 +19,18 @@ scans) and cross-checked against the public
 \* score is 3 meaningful BCD bytes; the bundled integration reads it as a 4-byte
 little-endian value at `0x07E4`. **Note:** the HUD shows score ×10 (the internal
 counter is 1/10 of the displayed number — e.g. internal 262 = HUD `2620`).
+
+## Object candidates
+
+The [memory controller](memory.md) reads three parallel tables. At index
+`i`, the candidate sprite code is at `0x30E + i`, Y at `0x32F + i` and X at
+`0x350 + i`. Index 0 is the ship. We use indices 2–18 with a nonzero code,
+positive X and Y, and Y below 208. Inactive slots can retain old coordinates.
+
+These are estimates. Across the three recorded routes, 95%, 88% and 91% of
+candidate positions fell within 10 pixels on both axes of a sprite center
+estimated from the sprite buffer at `0x200`. That check measures proximity
+only. The codes do not reliably identify enemy types or collision boundaries.
 
 ## Power-up / weapon state (Data Crystal, verified via ram_hunt)
 

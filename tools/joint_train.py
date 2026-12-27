@@ -67,7 +67,7 @@ def main():
     if args.epochs < 1 or args.lr <= 0:
         p.error("Expected positive epochs and learning rate")
     torch.set_num_threads(4)
-    model = PPO.load(args.base, device="cpu")
+    model = PPO.load(args.base, device="cpu", custom_objects={"object_memory": None})
     # Any existing rules were fitted against the old actor's commands.
     if hasattr(model, "motion_feedback"):
         del model.motion_feedback

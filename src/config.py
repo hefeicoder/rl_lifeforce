@@ -14,6 +14,8 @@ ADDR_LIVES = 0x34          # P1 lives (also exposed in info by bundled data.json
 ADDR_SCORE = 0x7E4         # P1 score, 3 packed-BCD bytes (internal value = HUD / 10)
 ADDR_X_POS = 0x350         # P1 X position (15..232)
 ADDR_Y_POS = 0x32F         # P1 Y position (24..197)
+ADDR_SPRITE = 0x30E        # sprite codes parallel to the Y and X tables
+OBJECT_SLOTS = 19          # P1, unused P2, then 17 object candidates
 ADDR_STAGE_NUM = 0x23      # "Demo Stage Num?" — remains 0 across the Level 1 clear
 ADDR_STAGE_VERTICAL = 0x40  # confirmed clear signal: flips 0->1 on vertical Stage 2
 
