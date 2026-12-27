@@ -37,22 +37,22 @@ shaping in `src/config.py`.
 | `0x0070` (112) | **player control state** | 3=active, 4/5=dying, 1/2=flying-in — a precise death signal (verified via the death/respawn cycle) |
 | `0x0084` (132) | **invulnerability frames** | 128 on spawn, counts down (verified) |
 
-## Stage transition (confirmed by the trained agent's Level-1 clear)
+## Stage transitions
 
-| Address | Stage 1 | Stage 2 transition | Meaning |
-|--------:|--------:|-------------------:|---------|
-| `0x0023` (35) | `0` | `0` | "Demo Stage Num?"; not the clear signal |
-| `0x0040` (64) | `0` | **`1`** | "Is Stage Vertical?"; confirmed Level-1 clear signal |
+The vertical flag at `0x0040` changed on all three verified clears.
+The candidate stage number at `0x0023` remained zero. The flag identifies
+scroll direction, so use the sequence of transitions to identify the stage.
 
-The deterministic clear reaches Stage 2 at agent step 3642. `0x0040` flips
-`0→1`, the environment emits `stage_cleared`, and the episode terminates with
-the clear bonus. Captures live under `ram_dumps/stage_transition_pid*.npz`.
+| Transition | Vertical flag | Decisions to clear | Fly-in decisions |
+|---|---|---:|---:|
+| 1 → 2 | 0 → 1 | 3,642 | 21 |
+| 2 → 3 | 1 → 0 | 4,721 | 26 |
+| 3 → 4 | 0 → 1 | 3,013 | 21 |
 
-## How it was confirmed
-
-The wrapper was initially wired to treat a change in either candidate as a clear
-and capture transition RAM. The trained agent then cleared Level 1; repeated
-captures consistently reported `stage_num 0→0, vertical 0→1`.
+Lives can briefly increase and then return to their previous value during
+a fly-in. [Stage handling](../src/stages.py) compares against the last
+active life count and waits for two stable, player-controlled steps.
+[Replay the routes](multilevel.md#rebuild-the-agent) to capture settled starts.
 
 ## Reproduce
 

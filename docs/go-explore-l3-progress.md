@@ -1,4 +1,7 @@
-# Go-Explore @ the L3 cave/flame wall — progress & plan
+# Archive of early corridor search
+
+This log uses the original obstacle names. See the [shared agent](multilevel.md)
+for current stage results.
 
 _Last updated: 2026-06-27. Branch: `go-explore`. Captures the session where we
 resumed frontier search on the level-3 wall and diagnosed it visually._

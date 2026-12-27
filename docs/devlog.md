@@ -1,13 +1,9 @@
-# Devlog — decisions, lessons, current state
+# Archive of early PPO development
 
-The experiential knowledge that isn't in the code or the other docs: *why* things
-are the way they are, what we tried, and where the project stands. Read this to
-pick up the project cold. (Reference: [`ram_map.md`](ram_map.md),
-[`macos_arm64_build.md`](macos_arm64_build.md); usage: [`../README.md`](../README.md).)
+These notes predate the first Level 1 clear. See the [shared agent](multilevel.md)
+for current results and the [README](../README.md) for setup.
 
----
-
-## Current state & next steps (read this first)
+## Early goals and results
 
 **Goal:** clear Level 1. **Status:** the **first** mid-stage "gauntlet" (narrowing
 terrain) is **SOLVED** — the agent threads it once it stops hugging the front edge
